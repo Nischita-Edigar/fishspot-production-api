@@ -24,6 +24,8 @@ from app.location_service import calculate_driving_distance
 router = APIRouter(prefix="/payments", tags=["Payments"])
 
 PACKING_FEE_PAISE = 500
+FREE_DELIVERY_COUPON = "FRESH1000"
+FREE_DELIVERY_MIN_PAISE = 100_000
 
 class PaymentOrder(SQLModel, table=True):
     id: int | None = Field(default=None, primary_key=True)
@@ -76,6 +78,7 @@ class CartLine(BaseModel):
 
 
 class CreateOrderRequest(BaseModel):
+    coupon_code: str | None = PydanticField(default=None, max_length=40)
     items: list[CartLine] = PydanticField(min_length=1)
     dropoff_address: dict[str, Any]
     dropoff_latitude: float
@@ -173,6 +176,12 @@ async def create_order(
             "unit_price_paise": price_paise,
         })
 
+    coupon_code = (request.coupon_code or "").strip().upper()
+    if coupon_code and coupon_code != FREE_DELIVERY_COUPON:
+        raise HTTPException(status_code=400, detail="Invalid coupon code.")
+    if coupon_code and subtotal_paise < FREE_DELIVERY_MIN_PAISE:
+        raise HTTPException(status_code=400, detail="FRESH1000 requires an item total of at least ₹1,000.")
+
     zip_code = str(
         request.dropoff_address.get("zip_code", "")
     ).strip()
@@ -216,6 +225,10 @@ async def create_order(
             detail="Unable to calculate delivery charges. Please try again.",
         )
 
+    original_delivery_fee_paise = delivery_fee_paise
+    if coupon_code == FREE_DELIVERY_COUPON:
+        delivery_fee_paise = 0
+
     total_paise = (
         subtotal_paise
         + delivery_fee_paise
@@ -239,6 +252,7 @@ async def create_order(
                         "customer_name": customer_name,
                         "customer_phone": customer_phone,
                         "fishspot_order_id": public_order_id,
+                        **({"coupon_code": coupon_code, "delivery_discount_paise": str(original_delivery_fee_paise)} if coupon_code else {}),
                     },
                 },
             )
@@ -288,6 +302,8 @@ async def create_order(
         "amount": total_paise,
         "currency": "INR",
         "subtotal_paise": subtotal_paise,
+        "coupon_code": coupon_code or None,
+        "delivery_discount_paise": original_delivery_fee_paise - delivery_fee_paise,
         "delivery_fee_paise": delivery_fee_paise,
         "packing_fee_paise": PACKING_FEE_PAISE,
         "total_paise": total_paise,
